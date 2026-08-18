@@ -102,6 +102,12 @@ fn print_container<B: Write>(buf: &mut B, c: &Container) -> Result<()> {
 
         Container::Struct(r) => print_list(buf, "{ ", r.borrow().iter(), print_value_impl, " }"),
 
+        Container::Variant(r) => {
+            let variant = r.borrow();
+            write!(buf, "variant {} ", variant.0)?;
+            print_list(buf, "{ ", variant.1.iter(), print_value_impl, " }")
+        }
+
         Container::VecU8(r) => print_bytes(buf, r.borrow().as_ref()),
         Container::VecU16(r) => print_list(buf, "[", r.borrow().iter(), print_u16, "]"),
         Container::VecU32(r) => print_list(buf, "[", r.borrow().iter(), print_u32, "]"),
@@ -144,6 +150,8 @@ fn print_indexed_ref<B: Write>(buf: &mut B, r: &IndexedRef) -> Result<()> {
         Container::Locals(r) | Container::Vec(r) | Container::Struct(r) => {
             print_slice_elem(buf, &r.borrow(), idx, print_value_impl)
         }
+
+        Container::Variant(r) => print_slice_elem(buf, &r.borrow().1, idx, print_value_impl),
 
         Container::VecU8(r) => print_slice_elem(buf, &r.borrow(), idx, print_u8),
         Container::VecU16(r) => print_slice_elem(buf, &r.borrow(), idx, print_u16),

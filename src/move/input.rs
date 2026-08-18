@@ -23,7 +23,7 @@ use crate::{
     input::{ConciseSerde, SolutionTx, VMInputT},
     mutation_utils::byte_mutator,
     r#move::{
-        movevm::TypeTagInfoMeta,
+        corpus_initializer::create_tx_context, movevm::TypeTagInfoMeta,
         types::MoveStagedVMState,
         vm_state::{Gate, MoveVMState, MoveVMStateT},
     },
@@ -300,8 +300,8 @@ impl MoveFunctionInputT for MoveFunctionInput {
                         final_ty = inner_ty;
                     }
                     match *final_ty {
-                        Type::Struct(_) |
-                        Type::StructInstantiation(_, _) |
+                        Type::Datatype(_) |
+                        Type::DatatypeInstantiation(_) |
                         Type::MutableReference(_) |
                         Type::Reference(_) => {
                             if let Value(ValueImpl::Container(Container::Vec(inner))) = &mut arg.value {
@@ -314,7 +314,7 @@ impl MoveFunctionInputT for MoveFunctionInput {
                     }
                 }
                 // resample all the structs in the input
-                Type::Struct(_) | Type::StructInstantiation(_, _) => {
+                Type::Datatype(_) | Type::DatatypeInstantiation(_) => {
                     let new_struct = self.vm_state.state.sample_value(state, ty, &Gate::Own);
                     arg.value = new_struct;
                 }
@@ -480,7 +480,7 @@ pub const MOVE_MAX_VEC_SIZE: u64 = 10;
 impl MoveFunctionInput {
     fn _cache_deps(&mut self, ty: &Type) {
         match ty {
-            Type::Struct(_t) => match self._deps.get_mut(ty) {
+            Type::Datatype(_t) => match self._deps.get_mut(ty) {
                 Some(v) => {
                     *v += 1;
                 }
@@ -488,7 +488,7 @@ impl MoveFunctionInput {
                     self._deps.insert(ty.clone(), 1);
                 }
             },
-            Type::StructInstantiation(_, _) => todo!("StructInstantiation"),
+            Type::DatatypeInstantiation(_) => todo!("DatatypeInstantiation"),
             Type::Reference(t) => {
                 self._cache_deps(t.as_ref());
             }
@@ -535,6 +535,19 @@ impl MoveFunctionInput {
                     vm_state.sample_value(_state, ty, ref_ty)
                 {
                     *v.borrow_mut() = new_struct.clone();
+                    MutationResult::Mutated
+                } else {
+                    panic!("wtf")
+                }
+            }
+            Container::Variant(ref mut v) => {
+                if is_resolved {
+                    vm_state.restock_struct(ty, value.value, ref_ty, _state);
+                }
+                if let Value(ValueImpl::Container(Container::Variant(new_variant))) =
+                    vm_state.sample_value(_state, ty, ref_ty)
+                {
+                    *v.as_ref().borrow_mut() = new_variant.borrow().clone();
                     MutationResult::Mutated
                 } else {
                     panic!("wtf")
@@ -726,7 +739,10 @@ impl VMInputT<MoveVMState, ModuleId, AccountAddress, ConciseMoveInput> for MoveF
             .expect("type tag info")
             .is_tx_context(&ty)
         {
-            return MutationResult::Skipped;
+            let caller = _state.get_rand_caller();
+            self.caller = caller;
+            self.args[nth] = CloneableValue::from(create_tx_context(caller, ty));
+            return MutationResult::Mutated;
         }
 
         // debug!("mutating arg!!!! {:?} {:?}", self.args[nth], ty.clone());
@@ -846,7 +862,7 @@ mod tests {
     use move_core_types::{account_address::AccountAddress, identifier::Identifier, language_storage::ModuleId, u256};
     use move_vm_runtime::loader::Function;
     use move_vm_types::{
-        loaded_data::runtime_types::{CachedStructIndex, Type},
+        loaded_data::runtime_types::{CachedTypeIndex, Type},
         values::{values_impl, Container, Value, ValueImpl},
     };
     use tracing::debug;
@@ -976,18 +992,18 @@ mod tests {
         };
 
         let mut state = setup_state();
-        sstate_add_new_value(&mut sstate, &mut state, value, &Type::Struct(CachedStructIndex(0)));
+        sstate_add_new_value(&mut sstate, &mut state, value, &Type::Datatype(CachedTypeIndex(0)));
 
         let (mutation_result, init_v, mutated_v, vm_state) = test_struct!(
             ValueImpl::Container(Container::Struct(Rc::new(RefCell::new(vec![
                 ValueImpl::U8(0),
                 ValueImpl::U8(0),
             ])))),
-            vec![Type::Struct(CachedStructIndex(0))],
+            vec![Type::Datatype(CachedTypeIndex(0))],
             sstate,
             {
                 let mut abilities = StructAbilities::new();
-                abilities.set_ability(Type::Struct(CachedStructIndex(0)), AbilitySet(Ability::Copy as u8));
+                abilities.set_ability(Type::Datatype(CachedTypeIndex(0)), AbilitySet(Ability::Copy as u8));
                 abilities
             },
             &mut state
@@ -1011,7 +1027,7 @@ mod tests {
         };
 
         let mut state = setup_state();
-        sstate_add_new_value(&mut sstate, &mut state, value, &Type::Struct(CachedStructIndex(0)));
+        sstate_add_new_value(&mut sstate, &mut state, value, &Type::Datatype(CachedTypeIndex(0)));
 
         let new_value = GatedValue {
             v: Value(ValueImpl::Container(Container::Struct(Rc::new(RefCell::new(vec![
@@ -1023,17 +1039,17 @@ mod tests {
         sstate
             .state
             .ref_in_use
-            .push((Type::Struct(CachedStructIndex(0)), new_value));
+            .push((Type::Datatype(CachedTypeIndex(0)), new_value));
 
         let (mutation_result, init_v, mutated_v, vm_state) = test_struct!(
             ValueImpl::ContainerRef(values_impl::ContainerRef::Local(Container::Struct(Rc::new(
                 RefCell::new(vec![ValueImpl::U8(0), ValueImpl::U8(0),])
             )))),
-            vec![Type::Reference(Box::new(Type::Struct(CachedStructIndex(0))))],
+            vec![Type::Reference(Box::new(Type::Datatype(CachedTypeIndex(0))))],
             sstate,
             {
                 let mut abilities = StructAbilities::new();
-                abilities.set_ability(Type::Struct(CachedStructIndex(0)), AbilitySet(Ability::Copy as u8));
+                abilities.set_ability(Type::Datatype(CachedTypeIndex(0)), AbilitySet(Ability::Copy as u8));
                 abilities
             },
             &mut state
@@ -1058,14 +1074,14 @@ mod tests {
         };
 
         let mut state = setup_state();
-        sstate_add_new_value(&mut sstate, &mut state, value, &Type::Struct(CachedStructIndex(0)));
+        sstate_add_new_value(&mut sstate, &mut state, value, &Type::Datatype(CachedTypeIndex(0)));
 
         let mut inp = dummy_input!(
             ValueImpl::ContainerRef(values_impl::ContainerRef::Local(Container::Struct(Rc::new(
                 RefCell::new(vec![ValueImpl::U8(0), ValueImpl::U8(0),])
             )))),
             sstate,
-            vec![Type::Reference(Box::new(Type::Struct(CachedStructIndex(0))))]
+            vec![Type::Reference(Box::new(Type::Datatype(CachedTypeIndex(0))))]
         );
         inp.slash(&mut state);
         debug!("{:?}", inp.args[0].value);
@@ -1084,7 +1100,7 @@ mod tests {
         };
 
         let mut state = setup_state();
-        sstate_add_new_value(&mut sstate, &mut state, value, &Type::Struct(CachedStructIndex(0)));
+        sstate_add_new_value(&mut sstate, &mut state, value, &Type::Datatype(CachedTypeIndex(0)));
 
         let mut inp = dummy_input!(
             ValueImpl::Container(Container::Vec(Rc::new(RefCell::new(vec![ValueImpl::ContainerRef(
@@ -1094,8 +1110,8 @@ mod tests {
                 ]))))
             )])))),
             sstate,
-            vec![Type::Vector(Box::new(Type::Reference(Box::new(Type::Struct(
-                CachedStructIndex(0)
+            vec![Type::Vector(Box::new(Type::Reference(Box::new(Type::Datatype(
+                CachedTypeIndex(0)
             )))))]
         );
         inp.slash(&mut state);

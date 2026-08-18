@@ -2,12 +2,12 @@ use std::{
     any::Any,
     collections::{BTreeMap, HashMap, VecDeque},
     fmt::Debug,
-    sync::Arc,
+    sync::{Arc, OnceLock},
 };
 
 use libafl::state::HasMetadata;
 use libafl_bolts::impl_serdeany;
-use move_binary_format::{access::ModuleAccess, file_format::Bytecode, CompiledModule};
+use move_binary_format::{file_format::Bytecode, CompiledModule};
 use move_core_types::{
     account_address::AccountAddress,
     identifier::Identifier,
@@ -15,7 +15,7 @@ use move_core_types::{
 };
 use move_vm_runtime::{
     interpreter::{CallStack, ExitCode, Frame, Interpreter, ItyFuzzTracer, Stack},
-    loader::{BinaryType::Module, Function, Loader, Resolver, StructTagType},
+    loader::{BinaryType as Module, DatatypeTagType, Function, Loader, Resolver},
     native_extensions::NativeContextExtensions,
     native_functions::{NativeContext, NativeFunctions},
 };
@@ -32,6 +32,7 @@ use sui_move_natives_latest::{object_runtime::ObjectRuntime, NativesCostTable};
 use sui_protocol_config::ProtocolConfig;
 use sui_types::{
     base_types::{ObjectID, SequenceNumber},
+    committee::EpochId,
     error::SuiResult,
     metrics::LimitsMetrics,
     object::{Object, Owner},
@@ -119,13 +120,14 @@ impl TypeTagInfoMeta {
             Type::Address => TypeTag::Address,
             Type::Signer => TypeTag::Signer,
             Type::Vector(ty) => TypeTag::Vector(Box::new(self.find_type(ty, loader))),
-            Type::Struct(gidx) => TypeTag::Struct(Box::new(
+            Type::Datatype(gidx) => TypeTag::Struct(Box::new(
                 loader
-                    .struct_gidx_to_type_tag(*gidx, &[], StructTagType::Defining)
+                    .datatype_gidx_to_type_tag(*gidx, &[], DatatypeTagType::Defining)
                     .expect("struct tag"),
             )),
-            Type::StructInstantiation(gidx, ty_args) => {
-                match loader.struct_gidx_to_type_tag(*gidx, ty_args.as_slice(), StructTagType::Defining) {
+            Type::DatatypeInstantiation(instantiation) => {
+                let (gidx, ty_args) = instantiation.as_ref();
+                match loader.datatype_gidx_to_type_tag(*gidx, ty_args.as_slice(), DatatypeTagType::Defining) {
                     Ok(v) => TypeTag::Struct(Box::new(v)),
                     Err(_) => TypeTag::Bool,
                 }
@@ -165,13 +167,16 @@ impl<I, S> MoveVM<I, S> {
     pub fn get_extension<'a>() -> NativeContextExtensions<'a> {
         let mut extensions = NativeContextExtensions::default();
         extensions.add(ObjectRuntime::new(
-            &DummyChildObjectResolver {},
+            &DUMMY_CHILD_OBJECT_RESOLVER,
             BTreeMap::new(),
             false,
-            &Self::get_protocol_config(),
+            PROTOCOL_CONFIG.get_or_init(Self::get_protocol_config),
             Arc::new(LimitsMetrics::new(&Default::default())),
+            0,
         ));
-        extensions.add(NativesCostTable::from_protocol_config(&Self::get_protocol_config()));
+        extensions.add(NativesCostTable::from_protocol_config(
+            PROTOCOL_CONFIG.get_or_init(Self::get_protocol_config),
+        ));
         extensions
     }
 
@@ -195,14 +200,22 @@ impl<I, S> MoveVM<I, S> {
         extension: &mut NativeContextExtensions<'_>,
     ) -> bool {
         let mut args = VecDeque::new();
-        let expected_args = func.parameters.len();
+        let expected_args = func.parameter_types.len();
         for _ in 0..expected_args {
             args.push_front(interp.operand_stack.pop().expect("operand stack underflow"));
         }
 
-        let mut native_context = NativeContext::new(interp, state, resolver, extension, gas_meter.remaining_gas());
+        let mut native_context =
+            NativeContext::new(interp, resolver, extension, gas_meter.remaining_gas());
 
-        let native_function = func.get_native().expect("native function not found");
+        let native_function = func
+            .get_native()
+            .unwrap_or_else(|error| {
+                panic!(
+                    "native function {}::{} not found: {error:?}",
+                    func.module, func.name
+                )
+            });
         let result: NativeResult = native_function(&mut native_context, ty_args, args).unwrap();
         let return_values = match result.result {
             Ok(values) => values,
@@ -233,10 +246,10 @@ impl ItyFuzzTracer for MoveVMTracer {
         macro_rules! distance {
             ($cond:expr, $l:expr, $v:expr) => {
                 if !($cond) {
-                    if *$l > *$v {
-                        (*$l - *$v) as u128
+                    if $l > $v {
+                        ($l - $v) as u128
                     } else {
-                        (*$v - *$l) as u128
+                        ($v - $l) as u128
                     }
                 } else {
                     0u128
@@ -272,11 +285,11 @@ impl ItyFuzzTracer for MoveVMTracer {
             // CMP MAP
             Bytecode::Eq => {
                 let distance = match (fast_peek_back!(interpreter), fast_peek_back!(interpreter, 2)) {
-                    (Value(ValueImpl::U8(l)), Value(ValueImpl::U8(r))) => distance!(*l == *r, l, r),
-                    (Value(ValueImpl::U16(l)), Value(ValueImpl::U16(r))) => distance!(*l == *r, l, r),
-                    (Value(ValueImpl::U32(l)), Value(ValueImpl::U32(r))) => distance!(*l == *r, l, r),
-                    (Value(ValueImpl::U64(l)), Value(ValueImpl::U64(r))) => distance!(*l == *r, l, r),
-                    (Value(ValueImpl::U128(l)), Value(ValueImpl::U128(r))) => distance!(*l == *r, l, r),
+                    (Value(ValueImpl::U8(l)), Value(ValueImpl::U8(r))) => distance!(l == r, l, r),
+                    (Value(ValueImpl::U16(l)), Value(ValueImpl::U16(r))) => distance!(l == r, l, r),
+                    (Value(ValueImpl::U32(l)), Value(ValueImpl::U32(r))) => distance!(l == r, l, r),
+                    (Value(ValueImpl::U64(l)), Value(ValueImpl::U64(r))) => distance!(l == r, l, r),
+                    (Value(ValueImpl::U128(l)), Value(ValueImpl::U128(r))) => distance!(l == r, l, r),
                     (Value(ValueImpl::U256(l)), Value(ValueImpl::U256(r))) => {
                         distance!(*l == *r, &l.unchecked_as_u128(), &r.unchecked_as_u128())
                     }
@@ -340,10 +353,10 @@ impl ItyFuzzTracer for MoveVMTracer {
             }
 
             // RW MAP & Onchain stuffs
-            Bytecode::MutBorrowGlobal(sd_idx) |
-            Bytecode::ImmBorrowGlobal(sd_idx) |
-            Bytecode::Exists(sd_idx) |
-            Bytecode::MoveFrom(sd_idx) => unsafe {
+            Bytecode::MutBorrowGlobalDeprecated(sd_idx) |
+            Bytecode::ImmBorrowGlobalDeprecated(sd_idx) |
+            Bytecode::ExistsDeprecated(sd_idx) |
+            Bytecode::MoveFromDeprecated(sd_idx) => unsafe {
                 let addr_off = if let Value(ValueImpl::Address(addr)) = fast_peek_back!(interpreter) {
                     u128::from_le_bytes(
                         addr.as_slice()[addr.len() - 16..]
@@ -359,10 +372,10 @@ impl ItyFuzzTracer for MoveVMTracer {
                     MOVE_READ_MAP[map_offset] = true;
                 }
             },
-            Bytecode::MutBorrowGlobalGeneric(sd_idx) |
-            Bytecode::ImmBorrowGlobalGeneric(sd_idx) |
-            Bytecode::ExistsGeneric(sd_idx) |
-            Bytecode::MoveFromGeneric(sd_idx) => unsafe {
+            Bytecode::MutBorrowGlobalGenericDeprecated(sd_idx) |
+            Bytecode::ImmBorrowGlobalGenericDeprecated(sd_idx) |
+            Bytecode::ExistsGenericDeprecated(sd_idx) |
+            Bytecode::MoveFromGenericDeprecated(sd_idx) => unsafe {
                 let addr_off = if let Value(ValueImpl::Address(addr)) = fast_peek_back!(interpreter) {
                     u128::from_le_bytes(
                         addr.as_slice()[addr.len() - 16..]
@@ -378,7 +391,7 @@ impl ItyFuzzTracer for MoveVMTracer {
                     MOVE_READ_MAP[map_offset] = true;
                 }
             },
-            Bytecode::MoveTo(sd_idx) => unsafe {
+            Bytecode::MoveToDeprecated(sd_idx) => unsafe {
                 MOVE_STATE_CHANGED = true;
                 let addr_struct: StructRef = fast_peek_back!(interpreter, 2).clone().cast().unwrap();
                 let addr = addr_struct
@@ -402,7 +415,7 @@ impl ItyFuzzTracer for MoveVMTracer {
                     MOVE_WRITE_MAP[map_offset] = 1;
                 }
             },
-            Bytecode::MoveToGeneric(sd_idx) => unsafe {
+            Bytecode::MoveToGenericDeprecated(sd_idx) => unsafe {
                 MOVE_STATE_CHANGED = true;
                 let addr_struct: StructRef = fast_peek_back!(interpreter, 2).clone().cast().unwrap();
                 let addr = addr_struct
@@ -498,7 +511,7 @@ where
             .map(|f| f.clone())
             .next();
         if let Some(init_func) = init_func {
-            let otw = &init_func.parameters;
+            let otw = &init_func.parameter_types;
             debug!(
                 "init function found {:?} {_module_name} {:?}",
                 otw, init_func.parameter_types
@@ -588,7 +601,6 @@ where
         let mut interp = Interpreter {
             operand_stack: Stack::new(),
             call_stack: CallStack::new(),
-            paranoid_type_checks: false,
             runtime_limits_config: Default::default(),
         };
 
@@ -608,7 +620,6 @@ where
                 locals,
                 function: initial_function.clone(),
                 ty_args: vec![],
-                local_tys: vec![],
             }
         };
 
@@ -625,7 +636,6 @@ where
             let ret = current_frame.execute_code(
                 &resolver,
                 &mut interp,
-                &mut vm_state,
                 &mut gas_meter,
                 &mut MoveVMTracer {},
             );
@@ -670,10 +680,10 @@ where
                         }
                         continue;
                     }
-                    let argc = func.parameters.len();
+                    let argc = func.parameter_types.len();
                     let mut locals = Locals::new(func.local_count());
                     // debug!("function: {:?} with {} args ({})", func.name, func.local_count(),
-                    // func.parameters.len());
+                    // func.parameter_types.len());
                     for i in 0..argc {
                         locals
                             .store_loc(argc - i - 1, interp.operand_stack.pop().unwrap(), false)
@@ -686,7 +696,6 @@ where
                         locals,
                         function: func.clone(),
                         ty_args: vec![],
-                        local_tys: vec![],
                     };
                 }
                 ExitCode::CallGeneric(fh_idx) => {
@@ -715,7 +724,7 @@ where
                         continue;
                     }
 
-                    let argc = func.parameters.len();
+                    let argc = func.parameter_types.len();
                     let mut locals = Locals::new(func.local_count());
                     for i in 0..argc {
                         locals
@@ -728,7 +737,6 @@ where
                         locals,
                         function: func.clone(),
                         ty_args,
-                        local_tys: vec![],
                     };
                 }
             }
@@ -844,6 +852,9 @@ where
 
 pub struct DummyChildObjectResolver;
 
+static DUMMY_CHILD_OBJECT_RESOLVER: DummyChildObjectResolver = DummyChildObjectResolver;
+static PROTOCOL_CONFIG: OnceLock<ProtocolConfig> = OnceLock::new();
+
 impl ChildObjectResolver for DummyChildObjectResolver {
     fn read_child_object(
         &self,
@@ -851,7 +862,17 @@ impl ChildObjectResolver for DummyChildObjectResolver {
         _child: &ObjectID,
         _child_version_upper_bound: SequenceNumber,
     ) -> SuiResult<Option<Object>> {
-        todo!()
+        Ok(None)
+    }
+
+    fn get_object_received_at_version(
+        &self,
+        _owner: &ObjectID,
+        _receiving_object_id: &ObjectID,
+        _receive_version: SequenceNumber,
+        _epoch_id: EpochId,
+    ) -> SuiResult<Option<Object>> {
+        Ok(None)
     }
 }
 
@@ -903,7 +924,7 @@ mod tests {
     use std::{borrow::Borrow, cell::RefCell, rc::Rc};
 
     use move_vm_types::{
-        loaded_data::runtime_types::{CachedStructIndex, Type::Struct},
+        loaded_data::runtime_types::{CachedTypeIndex, Type::Datatype},
         values::{self, ContainerRef, Value, ValueImpl},
     };
     use tracing::debug;
@@ -1004,7 +1025,7 @@ mod tests {
 
         debug!("{:?}", res);
         let (ty, struct_obj) = res.output.vars[0].clone();
-        assert_eq!(ty, Struct(CachedStructIndex(0)));
+        assert_eq!(ty, Struct(CachedTypeIndex(0)));
 
         if let ValueImpl::Container(borrowed) = struct_obj.0.borrow() {
             debug!("borrowed: {:?} from {:?}", borrowed, struct_obj);

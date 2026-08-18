@@ -13,7 +13,7 @@ use move_core_types::{
     gas_algebra::NumBytes,
     identifier::IdentStr,
     language_storage::ModuleId,
-    value::MoveTypeLayout,
+    runtime_value::MoveTypeLayout,
 };
 use move_vm_runtime::loader::Resolver;
 use move_vm_types::{
@@ -163,7 +163,7 @@ impl MoveVMState {
                 }
                 unreachable!("Should not be a vector");
             }
-            Type::Struct(_) | Type::StructInstantiation(_, _) => {}
+            Type::Datatype(_) | Type::DatatypeInstantiation(_) => {}
             Type::Reference(_) | Type::MutableReference(_) => unreachable!("Should not be a reference"),
             _ => {
                 return false;
@@ -285,12 +285,13 @@ impl MoveVMState {
         }
 
         if is_ref {
-            let offset = self
+            if let Some(offset) = self
                 .ref_in_use
                 .iter()
                 .position(|(_t, v)| v.equals(&value).unwrap())
-                .expect("Cannot find value in ref_in_use, is this struct not a reference?");
-            self.ref_in_use.remove(offset);
+            {
+                self.ref_in_use.remove(offset);
+            }
         }
         let struct_abilities = state
             .metadata_map()
@@ -328,12 +329,13 @@ impl MoveVMState {
         };
 
         if ret_ty.is_ref() {
-            let offset = self
+            if let Some(offset) = self
                 .ref_in_use
                 .iter()
                 .position(|(_t, v)| v.equals(&value).unwrap())
-                .expect("Cannot find value in ref_in_use, is this struct not a reference?");
-            self.ref_in_use.remove(offset);
+            {
+                self.ref_in_use.remove(offset);
+            }
         }
 
         if !ret_ty.is_ref() {
@@ -417,24 +419,8 @@ impl MoveVMState {
 }
 
 impl DataStore for MoveVMState {
-    fn load_resource(
-        &mut self,
-        _addr: AccountAddress,
-        _ty: &Type,
-    ) -> PartialVMResult<(&mut GlobalValue, Option<Option<NumBytes>>)> {
-        unreachable!("Sui doesn't support load_resource");
-    }
-
     fn load_module(&self, _module_id: &ModuleId) -> VMResult<Vec<u8>> {
         unreachable!("Sui doesn't support load_module");
-    }
-
-    fn emit_event(&mut self, _guid: Vec<u8>, _seq_num: u64, _ty: Type, _val: Value) -> PartialVMResult<()> {
-        unreachable!()
-    }
-
-    fn events(&self) -> &Vec<(Vec<u8>, u64, Type, MoveTypeLayout, Value)> {
-        unreachable!()
     }
 
     fn link_context(&self) -> AccountAddress {
@@ -478,6 +464,13 @@ pub fn value_to_hash(v: &ValueImpl, hasher: &mut DefaultHasher) {
                 }
                 Container::Struct(v) => {
                     let _ = (**v).borrow().iter().for_each(|inner| {
+                        value_to_hash(inner, hasher);
+                    });
+                }
+                Container::Variant(v) => {
+                    let variant = (**v).borrow();
+                    variant.0.hash(hasher);
+                    variant.1.iter().for_each(|inner| {
                         value_to_hash(inner, hasher);
                     });
                 }

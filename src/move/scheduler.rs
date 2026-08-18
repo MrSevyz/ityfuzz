@@ -290,9 +290,16 @@ impl Scheduler for MoveVMStateScheduler {
         {
             let sampling_meta = state.metadata_map().get::<VoteData>().unwrap();
             for idx in sample_idx {
-                let (votes, visits) = sampling_meta.votes_and_visits.get(&idx).unwrap();
-                sample_list.push((idx, (*votes, *visits)));
-                total_votes += *votes;
+                if let Some((votes, visits)) = sampling_meta.votes_and_visits.get(&idx) {
+                    sample_list.push((idx, (*votes, *visits)));
+                    total_votes += *votes;
+                }
+            }
+            if sample_list.is_empty() {
+                for (idx, (votes, visits)) in &sampling_meta.votes_and_visits {
+                    sample_list.push((*idx, (*votes, *visits)));
+                    total_votes += *votes;
+                }
             }
         }
 

@@ -6,7 +6,7 @@ use libafl::{
     schedulers::Scheduler,
     state::{HasCorpus, HasMetadata},
 };
-use move_binary_format::{access::ModuleAccess, file_format::Bytecode, CompiledModule};
+use move_binary_format::{file_format::Bytecode, CompiledModule};
 use move_core_types::{
     account_address::AccountAddress,
     language_storage::{ModuleId, StructTag},
@@ -68,7 +68,7 @@ pub fn is_tx_context(struct_tag: &StructTag) -> bool {
 pub fn create_tx_context(caller: AccountAddress, ty: Type) -> Value {
     match ty {
         Type::MutableReference(ty) | Type::Reference(ty) => {
-            if let Type::Struct(_struct_tag) = *ty {
+            if let Type::Datatype(_struct_tag) = *ty {
                 // struct TxContext has drop {
                 //     /// The address of the user that signed the current transaction
                 //     sender: address,
@@ -227,7 +227,7 @@ where
                 continue;
             }
 
-            let module = module_id_to_module.get(&mod_id).unwrap().clone();
+        let module = module_id_to_module.get(&mod_id).unwrap().clone();
 
             // push constants of module to mutator's constant hinting pool
             self.extract_constants(&module);
@@ -258,6 +258,7 @@ where
         );
 
         let module_id_to_fuzz = modules.iter().map(|m| m.self_id()).collect::<HashSet<_>>();
+        let mut inputs = vec![];
 
         for (module_id, funcs) in self.executor.functions.clone() {
             if !module_id_to_fuzz.contains(&module_id) {
@@ -265,17 +266,14 @@ where
             }
 
             for (name, func) in funcs {
+                if !func.type_parameters().is_empty() {
+                    continue;
+                }
                 debug!("fuzzing: {:?}::{:?}", module_id, name);
                 let input = self.build_input(&module_id, func.clone());
                 match input {
                     Some(input) => {
-                        let idx = self
-                            .state
-                            .add_tx_to_corpus(wrap_input!(input))
-                            .expect("failed to add input to corpus");
-                        self.scheduler
-                            .on_add(self.state, idx)
-                            .expect("failed to call scheduler on_add");
+                        inputs.push(input);
                     }
                     None => {
                         // dependent on structs
@@ -283,6 +281,17 @@ where
                     }
                 }
             }
+        }
+
+        inputs.sort_by_key(|input| !input._resolved);
+        for input in inputs {
+            let idx = self
+                .state
+                .add_tx_to_corpus(wrap_input!(input))
+                .expect("failed to add input to corpus");
+            self.scheduler
+                .on_add(self.state, idx)
+                .expect("failed to call scheduler on_add");
         }
     }
 
@@ -338,8 +347,8 @@ where
                     }
                     Type::Reference(_) |
                     Type::MutableReference(_) |
-                    Type::Struct(_) |
-                    Type::StructInstantiation(_, _) => {
+                    Type::Datatype(_) |
+                    Type::DatatypeInstantiation(_) => {
                         let default_inner = Self::gen_default_value(state, v);
                         if let MoveInputStatus::Complete(Value(inner)) = default_inner {
                             wrap!(Vec, vec![inner])
@@ -355,7 +364,7 @@ where
                     _ => unreachable!(),
                 }
             }
-            Type::Struct(_) | Type::StructInstantiation(_, _) => MoveInputStatus::DependentOnStructs(
+            Type::Datatype(_) | Type::DatatypeInstantiation(_) => MoveInputStatus::DependentOnStructs(
                 Value(ValueImpl::Container(Container::Struct(Rc::new(RefCell::new(vec![]))))),
                 vec![*ty],
             ),

@@ -97,18 +97,16 @@ revm-interpreter = { git = "https://github.com/fuzzland/revm", rev = "1dead51", 
     "memory_limit",
 ] }
 
-move-binary-format = { git = "https://github.com/fuzzland/ityfuzz-sui-fork.git", optional = true }
-move-core-types = { git = "https://github.com/fuzzland/ityfuzz-sui-fork.git", features = [
-    "address32",
-], optional = true }
-move-stdlib = { git = "https://github.com/fuzzland/ityfuzz-sui-fork.git", optional = true }
-move-vm-runtime = { git = "https://github.com/fuzzland/ityfuzz-sui-fork.git", features = [
+move-binary-format = { path = "/home/luca/ityfuzz-v7-sui/external-crates/move/crates/move-binary-format", optional = true }
+move-core-types = { path = "/home/luca/ityfuzz-v7-sui/external-crates/move/crates/move-core-types", optional = true }
+move-stdlib = { path = "/home/luca/ityfuzz-v7-sui/external-crates/move/crates/move-stdlib", optional = true }
+move-vm-runtime = { path = "/home/luca/ityfuzz-v7-sui/external-crates/move/crates/move-vm-runtime", features = [
     "lazy_natives",
 ], optional = true }
-move-vm-types = { git = "https://github.com/fuzzland/ityfuzz-sui-fork.git", optional = true }
-sui-move-natives-latest = { git = "https://github.com/fuzzland/ityfuzz-sui-fork.git", optional = true }
-sui-protocol-config = { git = "https://github.com/fuzzland/ityfuzz-sui-fork.git", optional = true }
-sui-types = { git = "https://github.com/fuzzland/ityfuzz-sui-fork.git", optional = true }
+move-vm-types = { path = "/home/luca/ityfuzz-v7-sui/external-crates/move/crates/move-vm-types", optional = true }
+sui-move-natives-latest = { path = "/home/luca/ityfuzz-v7-sui/sui-execution/latest/sui-move-natives", optional = true }
+sui-protocol-config = { path = "/home/luca/ityfuzz-v7-sui/crates/sui-protocol-config", optional = true }
+sui-types = { path = "/home/luca/ityfuzz-v7-sui/crates/sui-types", optional = true }
 
 # template engine
 handlebars = "4.4"
